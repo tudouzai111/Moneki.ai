@@ -1,0 +1,263 @@
+"""回归测试：每一条对应 DEBUG_LOG.md 里的一个问题。
+
+这些测试都跑真实的 data/ 与 knowledge_base/，不借用 conftest.py 里那个
+把 `Retriever.search` 换成固定返回的 `client` 夹具——那个夹具正是
+“测试全绿但线上检索是坏的”的原因。
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE = ROOT.parent
+sys.path.insert(0, str(ROOT))
+
+DATA_DIR = WORKSPACE / "data"
+KB_DIR = WORKSPACE / "knowledge_base"
+
+
+# ---------------------------------------------------------------- 问题 1
+# cleaning.py：去重按 order_id 而不是按七个字段，合法多行订单被误删。
+
+
+def _clean(tmp_path: Path):
+    from kbqa.cleaning import build_clean_db
+
+    return build_clean_db(DATA_DIR / "pos.db", tmp_path / "clean.db")
+
+
+def test_cleaning_keeps_multi_line_orders(tmp_path):
+    """同一订单点两个不同商品：两行都要留下，只算重复的才去掉。"""
+    report = _clean(tmp_path)
+    # 18506 原始行里，重复行只有 100 条；按 order_id 去重会误删到 429 条。
+    assert report.removed["6_duplicate_row"] == 100
+    assert report.kept_rows == 18168
+
+
+def test_cleaning_keeps_refund_rows(tmp_path):
+    report = _clean(tmp_path)
+    assert report.kept_refund_rows == 82
+    assert report.kept_sales_rows == 18086
+
+
+# ---------------------------------------------------------------- 问题 2
+# tools.py：净营业额把退款行排掉、订单数按明细行数算、销量没减退款。
+
+
+@pytest.fixture(scope="module")
+def tools(tmp_path_factory):
+    from kbqa.cleaning import build_clean_db
+    from kbqa.tools import DataTools
+
+    target = tmp_path_factory.mktemp("db") / "clean.db"
+    build_clean_db(DATA_DIR / "pos.db", target)
+    return DataTools(target)
+
+
+def test_summary_counts_refunds_into_net_revenue(tools):
+    got = tools.query_metrics("2026-06-01", "2026-06-30")
+    assert got["refund_amount"] == 711.0
+    assert got["net_revenue"] == 157717.0
+
+
+def test_summary_orders_are_distinct_order_ids(tools):
+    got = tools.query_metrics("2026-06-01", "2026-06-30")
+    assert got["orders"] == 4286          # 明细行数是 6572+
+    assert got["aov"] == 36.8
+
+
+def test_summary_qty_subtracts_refund_qty(tools):
+    got = tools.query_metrics("2026-06-01", "2026-06-30")
+    assert got["qty"] == 6572
+
+
+def test_summary_with_store_and_product_filter(tools):
+    assert tools.query_metrics("2026-07-01", "2026-07-31", "S02") == {
+        "start": "2026-07-01", "end": "2026-07-31", "store_id": "S02", "product_id": None,
+        "net_revenue": 41098.0, "refund_amount": 214.0, "orders": 883,
+        "aov": 46.54, "qty": 1333,
+    }
+    assert tools.query_metrics("2026-08-01", "2026-08-31", None, "P21")["net_revenue"] == 11072.0
+
+
+def test_summary_empty_range_is_zero_not_error(tools):
+    got = tools.query_metrics("2026-09-01", "2026-09-30")
+    assert got["net_revenue"] == 0.0 and got["orders"] == 0
+    assert got["aov"] is None and got["qty"] == 0
+
+
+def test_daily_fills_every_day_in_range(tools):
+    days = tools.daily_metrics("2026-06-08", "2026-06-12", "S03")["days"]
+    assert [d["date"] for d in days] == [
+        "2026-06-08", "2026-06-09", "2026-06-10", "2026-06-11", "2026-06-12"
+    ]
+    assert [d["net_revenue"] for d in days] == [0.0, 0.0, 0.0, 0.0, 842.0]
+    assert [d["orders"] for d in days] == [0, 0, 0, 0, 27]
+    assert days[0]["aov"] is None and days[-1]["aov"] == 31.19
+
+
+# ---------------------------------------------------------------- 问题 3
+# loader.py：只认 .md，.txt 与 .html 的文档整篇进不了索引。
+
+
+def test_loader_reads_txt_and_html():
+    from kbqa.loader import load_knowledge_base
+
+    documents, _ = load_knowledge_base(KB_DIR)
+    ids = {doc.doc_id for doc in documents}
+    assert "KB-062" in ids, "GBK 导出的 .txt 没进索引"
+    assert "KB-022" in ids, "英文邮件 .txt 没进索引"
+    assert "KB-061" in ids, "FAQ .html 没进索引"
+    assert len(ids) == 35
+
+
+def test_loader_html_keeps_visible_text():
+    from kbqa.loader import load_document
+
+    doc = load_document(KB_DIR / "reference" / "KB-061_常见问题FAQ.html")
+    assert doc is not None
+    assert "发票" in doc.text
+    assert "<" not in doc.text
+
+
+def test_loader_gbk_txt_decodes():
+    from kbqa.loader import load_document
+
+    doc = load_document(KB_DIR / "legacy" / "KB-062_旧OA导出_营业时间调整通知.txt")
+    assert doc is not None
+    assert "营业" in doc.text
+
+
+# ---------------------------------------------------------------- 问题 4
+# index.py：build_index 用 dict 把每篇文档压成最后一块。
+
+
+def test_index_keeps_every_chunk_of_a_document():
+    from kbqa.index import build_index
+
+    index = build_index(KB_DIR)
+    per_doc: dict[str, int] = {}
+    for chunk in index.chunks:
+        per_doc[chunk.doc_id] = per_doc.get(chunk.doc_id, 0) + 1
+    assert len(index.docs_meta) == 35
+    assert per_doc["KB-001"] > 1, "一篇文档只剩一块"
+    assert len(index.chunks) > 200
+
+
+# ---------------------------------------------------------------- 问题 5
+# index.py：缓存键只哈希版本号，换了知识库也不会重建。
+
+
+def test_cache_key_changes_when_kb_changes(tmp_path):
+    from kbqa.index import content_key
+
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-001_a.md").write_text("第一版内容", encoding="utf-8")
+    before = content_key(kb)
+    (kb / "KB-001_a.md").write_text("第二版内容", encoding="utf-8")
+    assert content_key(kb) != before, "改了文档内容，缓存键却没变"
+
+
+def test_cache_key_changes_when_doc_added(tmp_path):
+    from kbqa.index import content_key
+
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-001_a.md").write_text("内容", encoding="utf-8")
+    before = content_key(kb)
+    (kb / "KB-002_b.md").write_text("新文档", encoding="utf-8")
+    assert content_key(kb) != before
+
+
+def test_load_index_rebuilds_on_changed_kb(tmp_path):
+    from kbqa.index import load_index
+
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-001_a.md").write_text("净营业额怎么算", encoding="utf-8")
+    cache = tmp_path / "index.json"
+    first = load_index(kb, cache)
+    assert "KB-002" not in first.docs_meta
+    (kb / "KB-002_b.md").write_text("新的通知", encoding="utf-8")
+    second = load_index(kb, cache)
+    assert "KB-002" in second.docs_meta, "换了知识库却还在用旧缓存"
+
+
+# ---------------------------------------------------------------- 问题 6
+# service.py：health 的 kb_docs 数的是目录里的文件数。
+
+
+def test_health_kb_docs_counts_indexed_documents(tmp_path):
+    from kbqa.config import Settings
+    from kbqa.service import Service
+
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-001_a.md").write_text("口径手册", encoding="utf-8")
+    (kb / "KB-002_b.md").write_text("退款政策", encoding="utf-8")
+    (kb / "README.md").write_text("目录说明，不是文档", encoding="utf-8")
+
+    var_dir = tmp_path / "var"
+    settings = Settings(
+        data_dir=DATA_DIR, kb_dir=kb, var_dir=var_dir,
+        today=__import__("datetime").date(2026, 9, 1),
+        llm_base_url="", llm_api_key="", llm_model="", llm_timeout=1.0, chat_budget=1.0,
+    )
+    body = Service(settings).health()
+    assert body["kb_docs"] == 2, "把 README.md 也数成文档了"
+
+
+# ---------------------------------------------------------------- 问题 7
+# tokenizer.py：按空白切词，中文整句变成一个 token，BM25 命中不了。
+
+
+def test_tokenize_chinese_into_ngrams():
+    from kbqa.tokenizer import tokenize
+
+    tokens = set(tokenize("外卖订单多久内可以申请退款"))
+    assert "退款" in tokens
+    assert "外卖" in tokens
+    assert "多久" in tokens
+    assert "外卖订单多久内可以申请退款" not in tokens, "整句被当成一个词"
+
+
+def test_tokenize_keeps_ascii_words():
+    from kbqa.tokenizer import tokenize
+
+    tokens = set(tokenize("Supplier Email Salmon Incident"))
+    assert {"supplier", "email", "salmon", "incident"} <= tokens
+
+
+def test_index_scores_partial_chinese_overlap():
+    """问句与文档不逐字相同，但共享二元组时必须有分数。"""
+    from kbqa.index import build_index
+    from kbqa.retriever import Retriever
+
+    retriever = Retriever(build_index(KB_DIR), __import__("datetime").date(2026, 9, 1))
+    result = retriever.search("外卖订单多久内可以申请退款", top_k=5)
+    assert "KB-013" in [hit.doc_id for hit in result.hits]
+
+
+# ---------------------------------------------------------------- 端到端
+# 契约 §4：必须恰好返回 top_k 条。
+
+
+def test_retrieve_returns_exactly_top_k():
+    from kbqa.index import build_index
+    from kbqa.retriever import Retriever
+
+    retriever = Retriever(build_index(KB_DIR), __import__("datetime").date(2026, 9, 1))
+    for top_k in (1, 5, 10, 50):
+        hits = retriever.search("退款政策", top_k=top_k).hits
+        assert len(hits) == top_k
+        assert all(hit.doc_id and hit.chunk_id and hit.text for hit in hits)
+        assert [hit.score for hit in hits] == sorted(
+            (hit.score for hit in hits), reverse=True
+        )
