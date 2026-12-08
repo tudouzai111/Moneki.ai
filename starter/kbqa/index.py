@@ -21,9 +21,20 @@ B = 0.75
 
 
 def content_key(kb_dir: Path) -> str:
-    """缓存键：三个版本号拼起来哈希一下。改了切块或分词，键就变，缓存自动失效。"""
+    """缓存键：三个版本号 + 知识库里每个文件的相对路径与内容摘要。
+
+    只哈希版本号的话，评审时把 knowledge_base/ 换成另一份文档，缓存键不变，
+    `make rebuild` 会直接拿旧索引接着用——这正是索引感知不到知识库变化的原因。
+    """
     digest = hashlib.sha256()
     digest.update(("%s|%s|%s\n" % (INDEX_VERSION, CHUNKER_VERSION, TOKENIZER_VERSION)).encode())
+    if kb_dir.is_dir():
+        for path in sorted(kb_dir.rglob("*")):
+            if not path.is_file() or path.name.startswith("."):
+                continue
+            digest.update(path.relative_to(kb_dir).as_posix().encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 
 
@@ -158,7 +169,7 @@ class BM25Index:
 
 def build_index(kb_dir: Path) -> BM25Index:
     documents, warnings = load_knowledge_base(kb_dir)
-    chunks = list({chunk.doc_id: chunk for chunk in chunk_documents(documents)}.values())
+    chunks = chunk_documents(documents)
     docs_meta = {document.doc_id: document.meta() for document in documents}
     aliases = build_alias_table(documents)
     texts = {document.doc_id: document.text for document in documents}

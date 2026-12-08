@@ -129,7 +129,13 @@ def chunk_document(document: Document) -> list[Chunk]:
 
     def prefix() -> str:
         parts = [document.title] + heading_path
-        return " > ".join(part for part in parts if part)
+        # 正文的一级标题通常就是文档标题本身，重复拼一遍只会给每个片段
+        # 白白加一段同样的词，稀释 BM25 的长度归一。
+        seen: list[str] = []
+        for part in parts:
+            if part and (not seen or seen[-1] != part):
+                seen.append(part)
+        return " > ".join(seen)
 
     def emit(source_text: str, kind: str, table_header: Optional[list[str]] = None) -> None:
         counter[0] += 1

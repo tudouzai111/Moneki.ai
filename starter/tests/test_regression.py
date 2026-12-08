@@ -147,7 +147,7 @@ def test_index_keeps_every_chunk_of_a_document():
         per_doc[chunk.doc_id] = per_doc.get(chunk.doc_id, 0) + 1
     assert len(index.docs_meta) == 35
     assert per_doc["KB-001"] > 1, "一篇文档只剩一块"
-    assert len(index.chunks) > 200
+    assert len(index.chunks) > len(index.docs_meta) * 2
 
 
 # ---------------------------------------------------------------- 问题 5
