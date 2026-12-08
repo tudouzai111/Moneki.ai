@@ -13,7 +13,9 @@
 
 ## 跑起来
 
-需要 Python 3.12（3.11–3.13 都能跑）。在**仓库根目录**执行：
+需要 Python 3.12（3.11–3.13 都能跑）。在**仓库根目录**执行。
+
+**Linux / macOS**
 
 ```bash
 cd starter
@@ -21,22 +23,29 @@ python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt      # 装了 uv 的话：make setup
 ```
 
-或者一条命令（需要 `make`）：
+或者一条命令（需要 `make`）：`cd starter && make setup`
 
-```bash
-cd starter && make setup
+**Windows（cmd.exe，没有 `make`）**
+
+```bat
+cd /d <仓库路径>\starter
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
+
+环境建好之后**不要再跑 `python -m venv .venv`**：它会原地覆盖解释器版本，
+但 `site-packages` 里留着旧版本编译的包，结果是 `pydantic_core` 之类的
+`ImportError`。要重建先把 `.venv` 整个删掉。
 
 ### 重建（换数据 / 换知识库后必须执行）
 
 ```bash
-cd starter && make rebuild
+cd starter && make rebuild                      # Linux / macOS
 ```
 
-等价于：
-
-```bash
-cd starter && .venv/bin/python -m kbqa.rebuild
+```bat
+cd /d <仓库路径>\starter
+.venv\Scripts\python.exe -m kbqa.rebuild        REM Windows
 ```
 
 它做两件事：从 `../data/pos.db` 按 KB-001 口径生成清洗表 `var/clean.db`，
@@ -46,6 +55,14 @@ cd starter && .venv/bin/python -m kbqa.rebuild
 
 ```bash
 cd starter && make rebuild DATA_DIR=/path/to/data KB_DIR=/path/to/knowledge_base
+```
+
+Windows 上用环境变量：
+
+```bat
+set DATA_DIR=C:\path\to\data
+set KB_DIR=C:\path\to\knowledge_base
+.venv\Scripts\python.exe -m kbqa.rebuild
 ```
 
 `DATA_DIR`、`KB_DIR`、`VAR_DIR` 也可以直接当环境变量传给 `make run`。
@@ -59,7 +76,11 @@ cd starter && make rebuild DATA_DIR=/path/to/data KB_DIR=/path/to/knowledge_base
 cd starter && make run        # http://localhost:8000
 ```
 
-等价于 `.venv/bin/python -m kbqa.serve --port 8000`。
+```bat
+cd /d <仓库路径>\starter
+.venv\Scripts\python.exe -m kbqa.serve --port 8000      REM Windows
+```
+
 服务同时监听 `127.0.0.1` 与 `::1`（只绑回环地址，不对外暴露）；
 `localhost` 在部分系统上会先解析到 `::1`，只绑 IPv4 会让每个请求白等 2 秒。
 
