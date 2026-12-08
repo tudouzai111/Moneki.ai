@@ -1,7 +1,13 @@
 """测试夹具。
 
-检索这块在测试里整个换成固定返回，这样测试就不用跟着知识库一起改，
-跑起来也快。要看真实检索效果直接起服务问两句就行。
+检索这块在 test_api.py 里整个换成固定返回，这样接口冒烟测试就不用跟着
+知识库一起改，跑起来也快。要看真实检索效果，看 tests/test_regression.py。
+
+注意：打桩必须是**函数级**的。原来的写法是在 session 级的 `client` 夹具里
+直接给 `Retriever.search` 赋一个新函数，而且不还原——同一个 pytest 会话里
+排在后面的测试（按文件名排序，test_regression.py 在 test_api.py 之后）拿到的
+全是这个固定返回，检索再坏也测不出来。这就是“make test 全绿、线上检索却是坏的”
+的直接原因。
 """
 
 from __future__ import annotations
@@ -19,15 +25,27 @@ FAKE_TEXT = "退款政策 v2 > 三、时限：外卖订单在订单送达后 24 
 
 
 @pytest.fixture(scope="session")
-def client(tmp_path_factory):
+def app_settings(tmp_path_factory):
     os.environ["VAR_DIR"] = str(tmp_path_factory.mktemp("var"))
     for key in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"):
         os.environ.pop(key, None)
 
+
+@pytest.fixture(scope="session")
+def client(app_settings):
     from fastapi.testclient import TestClient
 
-    from kbqa import retriever as retriever_module
     from kbqa import server
+
+    return TestClient(server.app)
+
+
+@pytest.fixture
+def stub_retrieval():
+    """把检索换成固定返回，只在需要它的测试里生效，用完立刻还原。"""
+    from kbqa import retriever as retriever_module
+
+    original_search = retriever_module.Retriever.search
 
     def fake_search(self, query, top_k=5, **kwargs):
         hit = retriever_module.Hit(
@@ -48,4 +66,7 @@ def client(tmp_path_factory):
         )
 
     retriever_module.Retriever.search = fake_search
-    return TestClient(server.app)
+    try:
+        yield
+    finally:
+        retriever_module.Retriever.search = original_search

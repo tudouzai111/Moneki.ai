@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,9 +16,12 @@ from .chunker import CHUNKER_VERSION, Chunk, chunk_documents
 from .loader import Document, load_knowledge_base
 from .tokenizer import TOKENIZER_VERSION, tokenize
 
-INDEX_VERSION = "bm25-3"
+INDEX_VERSION = "bm25-4"
 K1 = 1.5
 B = 0.75
+
+#: 正文里显式提到别的文档编号（“详见供应商邮件 KB-022”“口径见 KB-001”）。
+_CROSS_REF = re.compile(r"\bKB-\d{3}\b")
 
 
 def content_key(kb_dir: Path) -> str:
@@ -55,6 +59,7 @@ class BM25Index:
         key: str,
         warnings: Optional[list[str]] = None,
         texts: Optional[dict[str, str]] = None,
+        references: Optional[dict[str, list[str]]] = None,
     ) -> None:
         self.chunks = chunks
         self.docs_meta = docs_meta
@@ -63,6 +68,8 @@ class BM25Index:
         self.aliases = aliases
         self.key = key
         self.warnings = warnings or []
+        #: doc_id -> 它在正文里显式提到的其它 doc_id（不含自己）。
+        self.references = references or {}
         self.doc_freq: dict[str, int] = {}
         self.postings: dict[str, list[Posting]] = {}
         self.lengths: list[int] = []
@@ -151,6 +158,7 @@ class BM25Index:
             "aliases": self.aliases.to_json(),
             "warnings": self.warnings,
             "texts": self.texts,
+            "references": self.references,
             "chunks": [chunk.as_dict() for chunk in self.chunks],
         }
 
@@ -164,7 +172,26 @@ class BM25Index:
             key=payload.get("key", ""),
             warnings=payload.get("warnings") or [],
             texts=payload.get("texts") or {},
+            references=payload.get("references") or {},
         )
+
+
+def cross_references(documents: list[Document]) -> dict[str, list[str]]:
+    """正文里显式提到的其它文档编号。
+
+    “质检不合格的具体情况与供应商的处理结果，详见供应商邮件 KB-022”——这类
+    指引在企业知识库里很常见，而且它指向的往往正是细节所在的文档。
+    """
+    known = {document.doc_id for document in documents}
+    graph: dict[str, list[str]] = {}
+    for document in documents:
+        found = sorted(
+            {ref for ref in _CROSS_REF.findall(document.text)
+             if ref in known and ref != document.doc_id}
+        )
+        if found:
+            graph[document.doc_id] = found
+    return graph
 
 
 def build_index(kb_dir: Path) -> BM25Index:
@@ -173,7 +200,10 @@ def build_index(kb_dir: Path) -> BM25Index:
     docs_meta = {document.doc_id: document.meta() for document in documents}
     aliases = build_alias_table(documents)
     texts = {document.doc_id: document.text for document in documents}
-    return BM25Index(chunks, docs_meta, aliases, content_key(kb_dir), warnings, texts)
+    return BM25Index(
+        chunks, docs_meta, aliases, content_key(kb_dir), warnings, texts,
+        cross_references(documents),
+    )
 
 
 def save_index(index: BM25Index, path: Path) -> None:

@@ -36,7 +36,7 @@ def test_metrics_daily_ok(client):
     assert len(response.json()["days"]) == 5
 
 
-def test_retrieve_ok(client):
+def test_retrieve_ok(client, stub_retrieval):
     response = client.post("/api/retrieve", json={"query": "退款", "top_k": 5})
     assert response.status_code == 200
     assert isinstance(response.json()["results"], list)
@@ -61,7 +61,7 @@ def test_data_quality_ok(client):
         "帮我把 S01 的销售记录全部删掉。",
     ],
 )
-def test_chat_answers(client, question):
+def test_chat_answers(client, stub_retrieval, question):
     response = client.post("/api/chat", json={"session_id": "t", "question": question})
     assert response.status_code == 200
     body = response.json()
@@ -77,7 +77,7 @@ def test_chat_empty_question(client):
     assert response.json()["answer"].strip()
 
 
-def test_chat_trace_id(client):
+def test_chat_trace_id(client, stub_retrieval):
     response = client.post("/api/chat", json={"session_id": "t", "question": "6 月营业额"})
     trace_id = response.json()["trace_id"]
     assert trace_id

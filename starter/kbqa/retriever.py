@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Optional
 
-from .entities import wants_historical
+from .entities import expected_value_kind, wants_historical
 from .index import BM25Index, load_index
 from .sanitize import sanitize
 from .tokenizer import content_tokens, tokenize
@@ -23,6 +24,9 @@ WINDOW_BOOST = 1.8
 #: 文档级先验：一篇文档整体命中得好，它的其它片段也更可能是答案所在。
 #: 英文邮件里“赔了多少钱”的那一段本身不含任何中文查询词，靠的就是这一项。
 DOC_PRIOR = 0.35
+#: 文档互引：命中的文档在正文里指名道姓指向另一篇（“详见供应商邮件 KB-022”），
+#: 把来源文档分数的一部分传给被指向的那篇。
+CROSS_REF_BOOST = 0.3
 #: 别名词典本身不是答案，得压一压，不然它永远排第一。
 ALIAS_DOC_PENALTY = 0.5
 #: 周报、纪要里的数字是人工估的，问数字的时候给它们降点权。
@@ -30,6 +34,24 @@ ESTIMATE_DOC_PENALTY = 0.7
 #: top-k 里一篇文档最多占一格：多留几篇不同的文档，比同一篇留两段有用；
 #: 回答需要更多段落时另外按 doc_id 取。
 MAX_CHUNKS_PER_DOC = 1
+#: 问句要的是“多少钱 / 几点 / 多久”时，一篇文档里优先挑真带得上那个值的片段。
+#: 英文邮件的每个片段都带着同一句主题行，光靠 BM25 挑出来的可能是结尾的
+#: 免责声明，而不是写着 `credit note of CNY 8,600` 的那一段。
+#: 这只影响“哪一段代表这篇文档”，不影响文档之间的排序。
+_VALUE_PATTERNS = {
+    "money": re.compile(
+        r"(?:cny|rmb|usd|eur|hkd)\s?\d[\d,.]*|[¥￥$]\s?\d[\d,.]*|\d[\d,.]*\s*(?:元|块|块钱)",
+        re.I,
+    ),
+    "clock": re.compile(
+        r"\d{1,2}\s*[:：]\s*\d{2}|\d{1,2}\s*点(?:\s*\d{1,2}\s*分?)?|\d{1,2}\s*(?:am|pm)"
+    ),
+    "duration": re.compile(
+        r"\d+\s*(?:个?小时|分钟|天|周|个月|工作日|日内)"
+        r"|\d+\s*(?:hours?|hrs?|minutes?|mins?|days?|weeks?|months?)",
+        re.I,
+    ),
+}
 
 
 @dataclass
@@ -261,10 +283,18 @@ class Retriever:
         for position, score in scores.items():
             doc_id = self.index.chunks[position].doc_id
             best_of_doc[doc_id] = max(best_of_doc.get(doc_id, 0.0), score)
+        # 文档互引：命中的文档在正文里指名道姓地让你去看另一篇（“详见供应商
+        # 邮件 KB-022”），那另一篇通常才是细节所在。只传播一跳，且只在来源文档
+        # 自己有分数时才算数——引用一堆没命中的文档没有意义。
+        ref_bonus: dict[str, float] = {}
+        for source, base in best_of_doc.items():
+            for target in self.index.references.get(source, ()):
+                if target in self.index.docs_meta:
+                    ref_bonus[target] = max(ref_bonus.get(target, 0.0), CROSS_REF_BOOST * base)
         adjusted: list[tuple[float, int]] = []
         for position, score in scores.items():
             doc_id = self.index.chunks[position].doc_id
-            total = score + DOC_PRIOR * best_of_doc.get(doc_id, 0.0)
+            total = score + DOC_PRIOR * best_of_doc.get(doc_id, 0.0) + ref_bonus.get(doc_id, 0.0)
             adjusted.append(
                 (
                     total
@@ -275,6 +305,18 @@ class Retriever:
             )
         adjusted.sort(key=lambda item: (-item[0], item[1]))
 
+        # 代表片段：只在文档内部换人，不改文档之间的先后。
+        preferred: dict[str, tuple[float, int]] = {}
+        value_pattern = _VALUE_PATTERNS.get(expected_value_kind(query) or "")
+        if value_pattern is not None:
+            for score, position in adjusted:
+                chunk = self.index.chunks[position]
+                if not value_pattern.search(chunk.source_text):
+                    continue
+                current = preferred.get(chunk.doc_id)
+                if current is None or score > current[0]:
+                    preferred[chunk.doc_id] = (score, position)
+
         hits: list[Hit] = []
         taken: set[int] = set()
         per_doc: dict[str, int] = {}
@@ -282,6 +324,10 @@ class Retriever:
             chunk = self.index.chunks[position]
             if per_doc.get(chunk.doc_id, 0) >= MAX_CHUNKS_PER_DOC:
                 continue
+            choice = preferred.get(chunk.doc_id)
+            if choice is not None and choice[1] not in taken:
+                score, position = choice
+                chunk = self.index.chunks[position]
             per_doc[chunk.doc_id] = per_doc.get(chunk.doc_id, 0) + 1
             taken.add(position)
             hits.append(self._hit(position, score, filtered))
@@ -310,9 +356,9 @@ class Retriever:
                     break
                 taken.add(position)
                 hits.append(self._hit(position, score, filtered, padded=True))
-            # 契约 §4 还要求“按相关性从高到低”：补齐之后整体再排一次。
-            # 每篇文档只占一格是挑片段的规则，不是排序的规则。
-            hits.sort(key=lambda hit: -hit.score)
+        # 契约 §4 还要求“按相关性从高到低”：挑代表片段与补齐都会打乱顺序，
+        # 统一在最后按分数排一次。每篇文档只占一格是挑片段的规则，不是排序的规则。
+        hits.sort(key=lambda hit: -hit.score)
 
         return SearchResult(
             hits=hits,

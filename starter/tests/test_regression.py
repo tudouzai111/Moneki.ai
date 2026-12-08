@@ -245,6 +245,48 @@ def test_index_scores_partial_chinese_overlap():
     assert "KB-013" in [hit.doc_id for hit in result.hits]
 
 
+# ---------------------------------------------------------------- 问题 8
+# retriever.py：中文问句命中英文邮件，靠的是文档互引；代表片段没挑到带金额的那段。
+
+
+def test_cross_reference_graph_is_built():
+    from kbqa.index import build_index, cross_references
+    from kbqa.loader import load_knowledge_base
+
+    documents, _ = load_knowledge_base(KB_DIR)
+    graph = cross_references(documents)
+    # KB-021 正文：“详见供应商邮件 KB-022”
+    assert graph["KB-021"] == ["KB-022"]
+    # 引用自己不算
+    assert all(doc_id not in refs for doc_id, refs in graph.items())
+    index = build_index(KB_DIR)
+    assert index.references == graph
+
+
+def test_cross_reference_lifts_the_referenced_document():
+    """问“供应商赔了多少钱”：中文词在英文邮件里一个都命中不了，
+    但命中的 KB-021 在正文里指名道姓指向 KB-022。"""
+    from kbqa.index import build_index
+    from kbqa.retriever import Retriever
+
+    retriever = Retriever(build_index(KB_DIR), __import__("datetime").date(2026, 9, 1))
+    hits = retriever.search("三文鱼那次断供供应商赔了多少钱", top_k=5).hits
+    assert "KB-022" in [hit.doc_id for hit in hits]
+
+
+def test_representative_chunk_carries_the_asked_value():
+    """文档对了还不够：代表片段得是写着金额的那一段，不是结尾的免责声明。"""
+    from kbqa.index import build_index
+    from kbqa.retriever import Retriever
+
+    retriever = Retriever(build_index(KB_DIR), __import__("datetime").date(2026, 9, 1))
+    hit = next(
+        h for h in retriever.search("三文鱼那次断供供应商赔了多少钱", top_k=5).hits
+        if h.doc_id == "KB-022"
+    )
+    assert "8,600" in hit.text
+
+
 # ---------------------------------------------------------------- 端到端
 # 契约 §4：必须恰好返回 top_k 条。
 
@@ -261,3 +303,43 @@ def test_retrieve_returns_exactly_top_k():
         assert [hit.score for hit in hits] == sorted(
             (hit.score for hit in hits), reverse=True
         )
+
+
+def test_retrieve_is_sorted_when_padded():
+    """一个词都没命中时结果全是补齐的，排序仍然要从高到低。"""
+    from kbqa.index import build_index
+    from kbqa.retriever import Retriever
+
+    retriever = Retriever(build_index(KB_DIR), __import__("datetime").date(2026, 9, 1))
+    hits = retriever.search("zzzqqq", top_k=8).hits
+    assert len(hits) == 8
+    assert [hit.score for hit in hits] == sorted((hit.score for hit in hits), reverse=True)
+
+
+def test_public_retrieval_questions_all_hit():
+    """公开题库里的 15 道检索题全部命中金标文档。"""
+    import json
+
+    from kbqa.index import build_index
+    from kbqa.retriever import Retriever
+
+    retriever = Retriever(build_index(KB_DIR), __import__("datetime").date(2026, 9, 1))
+    path = WORKSPACE / "eval" / "public_questions.jsonl"
+    questions = [
+        json.loads(line) for line in path.open(encoding="utf-8")
+    ]
+    failed = []
+    for question in questions:
+        if question["category"] != "retrieval":
+            continue
+        got = [h.doc_id for h in retriever.search(question["query"], top_k=question["top_k"]).hits]
+        gold = question.get("gold_all") or question.get("gold_any")
+        ok = (
+            all(g in got for g in gold)
+            if "gold_all" in question
+            else any(g in got for g in gold)
+        )
+        if not ok:
+            failed.append((question["id"], gold, got))
+    assert not failed, failed
+
