@@ -1,16 +1,31 @@
-"""FastAPI 层：只做参数校验和 JSON 序列化，逻辑都在 service.py。"""
+"""FastAPI 层：只做参数校验和 JSON 序列化，逻辑都在 service.py。
+
+可以直接运行这个文件启动服务：
+
+    python -m kbqa.server            # 在 starter/ 目录下
+    python kbqa/server.py            # 或者直接跑文件（IDE 里右键 Run）
+
+启动逻辑在 `kbqa/serve.py`：同时监听 127.0.0.1 与 ::1。
+"""
 
 from __future__ import annotations
 
 import json
+import sys
 from datetime import date
+from pathlib import Path
 from typing import Any, Optional
+
+if not __package__:
+    # 直接跑这个文件时 `__package__` 是空的，相对导入会失败。
+    # 把包所在的父目录（starter/）放进 sys.path，下面就能按包名导入。
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi import FastAPI, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .service import Service
+from kbqa.service import Service
 
 app = FastAPI(title="经营看板 + 问答服务", version="0.9.3")
 _service: Optional[Service] = None
@@ -114,3 +129,17 @@ def data_quality() -> dict:
         "data_period": current.data_period,
         "kb_warnings": current.index.warnings,
     }
+
+
+def main() -> int:
+    """命令行 / IDE 入口。等价于 `python -m kbqa.serve`。
+
+    可选参数与 `kbqa.serve` 相同：`--port`、`--host`、`--log-level`。
+    """
+    from kbqa.serve import main as serve_main
+
+    return serve_main()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
