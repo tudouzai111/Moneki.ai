@@ -1,13 +1,13 @@
 """测试夹具。
 
-检索这块在 test_api.py 里整个换成固定返回，这样接口冒烟测试就不用跟着
-知识库一起改，跑起来也快。要看真实检索效果，看 tests/test_regression.py。
+test_api.py 是接口冒烟测试：只断言 200 与字段存在，不关心检索结果对不对。
+它的检索用 `stub_retrieval` 换成固定返回，这样测试不用跟着知识库一起改，
+跑起来也快。真实检索效果由 tests/test_regression.py 覆盖。
 
-注意：打桩必须是**函数级**的。原来的写法是在 session 级的 `client` 夹具里
-直接给 `Retriever.search` 赋一个新函数，而且不还原——同一个 pytest 会话里
-排在后面的测试（按文件名排序，test_regression.py 在 test_api.py 之后）拿到的
-全是这个固定返回，检索再坏也测不出来。这就是“make test 全绿、线上检索却是坏的”
-的直接原因。
+`stub_retrieval` 是函数级夹具，用完立刻还原 `Retriever.search`。不能把它
+放进 session 级的 `client` 夹具：那样同一个 pytest 会话里排在后面的测试
+（按文件名排序，test_regression.py 在 test_api.py 之后）拿到的全是固定返回，
+检索再坏也测不出来。
 """
 
 from __future__ import annotations

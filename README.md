@@ -75,10 +75,17 @@ cd /d <仓库路径>\starter
 python3 eval/run_eval.py --base-url http://localhost:8000 --questions eval/public_questions.jsonl
 ```
 
+```bat
+run_eval.bat
+```
+
 ```bash
 cd starter && make test        # 42 项
 cd starter && make bench       # 不起服务，直接用公开题库给检索打分
 ```
+
+Windows 上有个 `run_eval.bat`，把 `--questions` 与 `--out` 固定好，报告写到
+仓库外面：
 
 ## 接口
 
