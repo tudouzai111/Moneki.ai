@@ -1,0 +1,4 @@
+# cmd.exe 要求批处理用 CRLF：caret 续行依赖它，LF 换行会让续行失效、
+# 后面的参数变成独立命令。锁死换行符，不受 core.autocrlf 影响。
+*.bat text eol=crlf
+*.cmd text eol=crlf
