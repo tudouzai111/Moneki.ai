@@ -11,6 +11,7 @@ from typing import Optional
 from .entities import expected_value_kind, wants_historical
 from .index import BM25Index, load_index
 from .sanitize import sanitize
+from .timeparse import parse_time
 from .tokenizer import content_tokens, tokenize
 
 ALIAS_WEIGHT = 0.6
@@ -259,7 +260,16 @@ class Retriever:
         numeric: bool = False,
         historical: Optional[bool] = None,
     ) -> SearchResult:
-        as_of = as_of or self.today
+        # 问句里带时间时，“当时有效的那一版”才是答案：问“2026 年 5 月的时候
+        # 外卖订单的退款期限”，要的是 5 月底还在生效的 KB-012，不是今天的 KB-013。
+        # `_eligible` 本来就按 as_of 判断版本链，缺的只是把问句里的时间解析出来。
+        if as_of is None:
+            as_of = parse_time(query, self.today).as_of
+        if year is None:
+            spec = parse_time(query, self.today)
+            # 只在问句真的带了时间说法时才按年份降权，否则每道题都会去压
+            # 标题里写着往年年份的文档。
+            year = spec.year if spec.explicit else None
         if historical is None:
             # `/api/retrieve` 没有规划器，问句里的“旧口径/以前”只能在这里认。
             historical = wants_historical(query)
