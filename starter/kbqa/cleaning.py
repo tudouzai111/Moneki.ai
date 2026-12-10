@@ -26,6 +26,7 @@ REMOVAL_REASONS = (
     "4_store_not_in_stores",
     "5_product_not_in_products",
     "6_duplicate_row",
+    "7_zero_amount",
 )
 
 
@@ -146,6 +147,14 @@ def clean_rows(
             report.removed["6_duplicate_row"] += 1
             continue
         seen.add(key)
+        # KB-001 §4：销售行是 amount > 0，退款行是 amount < 0。amount 恰好为 0
+        # 的行两者都不是——赠品、抹零、试吃这类明细没有金额可归。契约 §1 的
+        # valid_sales_rows 只数销售行 + 退款行，所以这类行不能进清洗表：
+        # 留在表里就会被算进订单数与销量，"只有这类明细的日期"还会被算成有订单、
+        # 客单价返回 0 而不是空。
+        if cents == 0:
+            report.removed["7_zero_amount"] += 1
+            continue
         kept.append(key + (1 if cents < 0 else 0,))
     report.kept_rows = len(kept)
     report.kept_refund_rows = sum(1 for row in kept if row[-1])
