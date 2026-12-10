@@ -206,25 +206,28 @@ class Retriever:
     def _concept_scores(
         self, query: str, allowed: set[int]
     ) -> tuple[dict[int, float], list[str]]:
-        """别名按“同一个东西”合并：一个概念只算它最像的那一种写法，不叠加。
+        """问句提到的实体，按“数据库写法”这一个概念打分。
 
-        不这么做的话，同时列出全部写法的别名词典自己会永远排第一。
+        这里**只打数据库写法，不打它的各个别名**。因为入库时 `_tokens_of` 已经
+        把“真正提到这个实体”的片段补上了数据库写法的词——英文邮件里的 Salmon、
+        文件头里的 stores: [S04] 都归一过了。文档里没有这个词，就说明它没提到
+        这个实体。
+
+        早先这里是逐个别名打分再取最大，问题是别名会被拆成词碎片命中无关文档：
+        问“三明治店”（门店 Arigato Sando 的别名）时，“三明治店”拆出来的
+        “三明治”照样命中列着吞拿鱼三明治的过敏原对照表。和 `_free_text` 要解决的
+        是同一个假朋友问题，只是换了个通道。
         """
         merged: dict[int, float] = {}
         expansions: list[str] = []
         for canonical in self.index.aliases.mentions(query) + self._store_concepts(query):
-            variants = self.index.aliases.variants(canonical)
-            best: dict[int, float] = {}
-            for variant in variants:
-                weights = {token: ALIAS_WEIGHT for token in tokenize(variant)}
-                if not weights:
-                    continue
-                for position, score in self.index.score_terms(weights, allowed).items():
-                    if score > best.get(position, 0.0):
-                        best[position] = score
-            for position, score in best.items():
-                merged[position] = merged.get(position, 0.0) + score
-            expansions.extend(variants)
+            expansions.extend(self.index.aliases.variants(canonical))
+            weights = {token: ALIAS_WEIGHT for token in tokenize(canonical)}
+            if not weights:
+                continue
+            for position, score in self.index.score_terms(weights, allowed).items():
+                if score > merged.get(position, 0.0):
+                    merged[position] = score
         return merged, expansions
 
     def _history_factor(self, doc_id: str, historical: Optional[bool]) -> float:
