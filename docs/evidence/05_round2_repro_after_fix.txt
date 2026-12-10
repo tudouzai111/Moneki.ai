@@ -1,0 +1,21 @@
+PASS  问题1 别名+门店限定通知
+      期望 KB-043 在前 5，实际 ['KB-033', 'KB-003', 'KB-043', 'KB-040', 'KB-029']
+PASS  问题2 valid_sales_rows 不含零金额行
+      期望 18168（不含 4 条零金额行），实际 18168
+PASS  问题2 汇总订单数/销量不含零金额行
+      期望 orders=26 qty=35 net_revenue=704.0，实际 orders=26 qty=35 net=704.0
+PASS  问题2 只有零金额明细的日期
+      期望 orders=0 aov=null net_revenue=0.0，实际 {'date': '2026-04-30', 'net_revenue': 0.0, 'orders': 0, 'aov': None}
+PASS  问题3 doc_id 取文件名编号
+      期望返回 KB-074，实际 ['KB-074', 'KB-050', 'KB-052', 'KB-029', 'KB-016']
+PASS  问题4 当时有效的版本 KB-012
+      问句 '2026年5月的时候外卖订单的退款期限是多久' 期望 KB-012 在前 5，实际 ['KB-012', 'KB-001', 'KB-061', 'KB-014', 'KB-010']
+PASS  问题4 当时有效的版本 KB-010
+      问句 '2026年6月的时候充500送多少' 期望 KB-010 在前 5，实际 ['KB-050', 'KB-010', 'KB-023', 'KB-001', 'KB-003']
+PASS  问题4 当时有效的版本 KB-013
+      问句 '今年7月的时候外卖订单多久内可以退款' 期望 KB-013 在前 5，实际 ['KB-013', 'KB-001', 'KB-061', 'KB-023', 'KB-050']
+
+清洗台账：{'raw_rows': 18510, 'removed': {'1_unparseable_date': 8, '2_empty_amount': 150, '3_qty_le_zero': 30, '4_store_not_in_stores': 10, '5_product_not_in_products': 40, '6_duplicate_row': 100, '7_zero_amount': 4, 'note_unparseable_amount': 0}, 'kept_rows': 18168, 'kept_sales_rows': 18086, 'kept_refund_rows': 82}
+索引：37 篇文档，184 个片段
+
+8/8 通过
