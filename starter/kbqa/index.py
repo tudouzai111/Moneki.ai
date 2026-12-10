@@ -22,6 +22,8 @@ B = 0.75
 
 #: 正文里显式提到别的文档编号（“详见供应商邮件 KB-022”“口径见 KB-001”）。
 _CROSS_REF = re.compile(r"\bKB-\d{3}\b")
+#: 正文或文件头里的门店编号。
+_STORE_CODE = re.compile(r"\bS\d{2}\b")
 
 
 def content_key(kb_dir: Path) -> str:
@@ -84,6 +86,16 @@ class BM25Index:
         lowered = chunk.text.lower()
         for canonical in self.aliases.strict_mentions(chunk.text):
             if canonical.lower() not in lowered:
+                tokens.extend(tokenize(canonical))
+        # 门店编号也要归一。别名表里编号在 `store_code_of`，不在 `canonical_of`，
+        # 所以 `strict_mentions` 认不出正文里的 “S04”；文件头声明的 `stores: [S04]`
+        # 更是一次都没出现在正文里。不补这一层，问句用门店别名（“三明治店”）时
+        # 桥就断了——问句侧 `mentions` 能解析出 Arigato Sando，文档侧却没有对应的词。
+        codes = set(_STORE_CODE.findall(chunk.text))
+        codes.update(self.docs_meta.get(chunk.doc_id, {}).get("stores") or [])
+        for code in sorted(codes):
+            canonical = self.aliases.by_store_code(code)
+            if canonical and canonical.lower() not in lowered:
                 tokens.extend(tokenize(canonical))
         return tokens
 

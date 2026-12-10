@@ -12,7 +12,7 @@ from .entities import expected_value_kind, wants_historical
 from .index import BM25Index, load_index
 from .sanitize import sanitize
 from .timeparse import parse_time
-from .tokenizer import content_tokens, tokenize
+from .tokenizer import content_tokens, normalise, tokenize
 
 ALIAS_WEIGHT = 0.6
 #: 单字（“月”“日”“店”）在二元组的世界里基本是噪声，降权但不丢弃。
@@ -20,6 +20,10 @@ SINGLE_CHAR_WEIGHT = 0.3
 YEAR_PENALTY = 0.25
 FUTURE_PENALTY = 0.6
 STORE_HINT_BOOST = 1.15
+#: 文档在文件头声明“只适用于这家店”时，比正文里顺带提了一句强得多。
+#: 一份写着 stores: [S04] 的通知，适用范围就是问句里那家店；一份只是正文里
+#: 出现过 S04 的会议纪要不是。问句点了门店时，这两者不该同权。
+STORE_SCOPE_BOOST = 1.5
 #: 问某个时间窗里“出了什么事”时，正好在这个窗里生效的文档最可能是答案。
 WINDOW_BOOST = 1.8
 #: 文档级先验：一篇文档整体命中得好，它的其它片段也更可能是答案所在。
@@ -165,7 +169,7 @@ class Retriever:
         if starts and starts > as_of.isoformat():
             factor *= FUTURE_PENALTY
         if store_id and store_id in (meta.get("stores") or []):
-            factor *= STORE_HINT_BOOST
+            factor *= STORE_SCOPE_BOOST if meta.get("stores_explicit") else STORE_HINT_BOOST
         if window and starts and window[0] <= starts <= window[1]:
             factor *= WINDOW_BOOST
         if doc_id == self.index.aliases.source_doc:
@@ -176,9 +180,25 @@ class Retriever:
 
     # -- 检索 -------------------------------------------------------------------
 
+    def _free_text(self, query: str) -> str:
+        """把已经认出是实体的片段从自由文本里去掉。
+
+        别名一旦归一到实体，就不该再按字面去撞词表。“三明治店”认出来是门店
+        Arigato Sando 之后，剩下的“三明治”如果还按字面打分，会把列着吞拿鱼
+        三明治、照烧三明治的过敏原对照表顶到第一——那是别名撞了商品名，不是
+        问句真在问商品。实体的贡献由 `_concept_scores` 按别名归一给足。
+        """
+        lowered = normalise(query)
+        for canonical in self.index.aliases.mentions(query):
+            for variant in self.index.aliases.variants(canonical):
+                form = normalise(variant)
+                if form and form in lowered:
+                    lowered = lowered.replace(form, " ")
+        return lowered
+
     def _weights(self, query: str) -> dict[str, float]:
         weights: dict[str, float] = {}
-        for token in tokenize(query):
+        for token in tokenize(self._free_text(query)):
             weight = SINGLE_CHAR_WEIGHT if len(token) == 1 else 1.0
             weights[token] = weights.get(token, 0.0) + weight
         return weights
@@ -223,6 +243,19 @@ class Retriever:
             if canonical:
                 found.append(canonical)
         return found
+
+    def _query_store(self, query: str) -> Optional[str]:
+        """问句里点了哪家店。点了两家以上就不当条件用。
+
+        `/api/retrieve` 没有规划器，不会传 store_id；问句里的门店无论是写编号
+        （S04）还是写别名（三明治店），都该落成同一个门店条件。
+        """
+        codes = set()
+        for canonical in self.index.aliases.mentions(query) + self._store_concepts(query):
+            code = self.index.aliases.store_code_of.get(canonical)
+            if code:
+                codes.add(code)
+        return codes.pop() if len(codes) == 1 else None
 
     def _hit(self, position: int, score: float, filtered: list[dict], padded: bool = False) -> Hit:
         chunk = self.index.chunks[position]
@@ -273,6 +306,8 @@ class Retriever:
         if historical is None:
             # `/api/retrieve` 没有规划器，问句里的“旧口径/以前”只能在这里认。
             historical = wants_historical(query)
+        if store_id is None:
+            store_id = self._query_store(query)
         allowed: set[int] = set()
         filtered: list[dict] = []
         excluded: set[str] = set()
