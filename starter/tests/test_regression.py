@@ -3,6 +3,8 @@
 这些测试都跑真实的 data/ 与 knowledge_base/，不借用 conftest.py 里那个
 把 `Retriever.search` 换成固定返回的 `client` 夹具——那个夹具正是
 “测试全绿但线上检索是坏的”的原因。
+
+第二轮的四类问题在文件末尾，用 `round2_case` 夹具构造同一套改动。
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -343,3 +346,90 @@ def test_public_retrieval_questions_all_hit():
             failed.append((question["id"], gold, got))
     assert not failed, failed
 
+
+
+# ---------------------------------------------------------------- 第二轮
+# 每一类都先在 tools/round2_repro.py 里构造用例复现过，这里把它固化成测试。
+# 夹具建的是同一套改动：KB-003 加别名、KB-043 门店限定通知、零金额明细、
+# KB-074 文件头写错 doc_id、KB-013 改废止并加 KB-015。
+
+
+@pytest.fixture(scope="module")
+def round2_case(tmp_path_factory):
+    sys.path.insert(0, str(ROOT / "tools"))
+    import round2_repro
+
+    tmp = tmp_path_factory.mktemp("round2")
+    data, kb = round2_repro.build_case(tmp)
+
+    from kbqa.cleaning import build_clean_db
+    from kbqa.index import build_index
+    from kbqa.retriever import Retriever
+    from kbqa.tools import DataTools
+
+    clean_db = tmp / "var" / "clean.db"
+    build_clean_db(data / "pos.db", clean_db)
+    tools = DataTools(clean_db)
+    index = build_index(kb)
+    yield tools, Retriever(index, date(2026, 9, 1)), index
+    tools.close()
+
+
+def test_round2_store_alias_finds_scoped_notice(round2_case):
+    """别名表给 S04 加“三明治店”，新通知只在文件头声明 stores: [S04]。"""
+    _, retriever, _ = round2_case
+    got = [h.doc_id for h in retriever.search("三明治店周五开到几点", top_k=5).hits]
+    assert "KB-043" in got
+
+
+def test_round2_zero_amount_rows_are_not_sales(round2_case):
+    """amount 为 0 的明细既不是销售行也不是退款行（KB-001 §4）。"""
+    tools, _, _ = round2_case
+    assert tools.valid_sales_rows() == 18168
+    june5 = tools.query_metrics("2026-06-05", "2026-06-05", "S01")
+    assert (june5["orders"], june5["qty"], june5["net_revenue"]) == (26, 35, 704.0)
+
+
+def test_round2_zero_amount_only_day_is_empty(round2_case):
+    """只有零金额明细的日期：orders 为 0、aov 为 null，不是 0。"""
+    tools, _, _ = round2_case
+    day = tools.daily_metrics("2026-04-30", "2026-04-30")["days"][0]
+    assert day["orders"] == 0
+    assert day["aov"] is None
+    assert day["net_revenue"] == 0.0
+
+
+def test_round2_doc_id_comes_from_filename(round2_case):
+    """文件名 KB-074、文件头写 doc_id: KB-047，返回的必须是 KB-074。"""
+    _, retriever, index = round2_case
+    got = [h.doc_id for h in retriever.search("冷柜除霜多久做一次", top_k=5).hits]
+    assert "KB-074" in got
+    assert "KB-047" not in got
+    assert "KB-074" in index.docs_meta
+    assert "KB-047" not in index.docs_meta
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("2026年5月的时候外卖订单的退款期限是多久", "KB-012"),
+        ("2026年6月的时候充500送多少", "KB-010"),
+        ("今年7月的时候外卖订单多久内可以退款", "KB-013"),
+    ],
+)
+def test_round2_returns_the_version_effective_at_that_time(round2_case, query, expected):
+    """问过去某个时间的规定，要返回当时有效的那一版。"""
+    _, retriever, _ = round2_case
+    got = [h.doc_id for h in retriever.search(query, top_k=5).hits]
+    assert expected in got
+
+
+def test_round2_time_parsing_picks_the_right_as_of():
+    """判定时点用那段时间的最后一天。"""
+    from kbqa.timeparse import parse_time
+
+    today = date(2026, 9, 1)
+    assert parse_time("2026年5月的时候…", today).as_of == date(2026, 5, 31)
+    assert parse_time("今年7月的时候…", today).as_of == date(2026, 7, 31)
+    # 没带时间就是今天
+    assert parse_time("外卖订单多久内可以申请退款", today).as_of == today
