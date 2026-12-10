@@ -236,10 +236,19 @@ def load_document(path: Path) -> Optional[Document]:
         text = parser.text()
         meta = {"title": html_title.split("-")[0].strip() or html_title}
 
+    # 契约开头：doc_id 指知识库文件名开头的编号，与文件格式无关。
+    # 文件头里的 doc_id 只能当线索——文件名 KB-074 而文件头写 KB-047 时，
+    # 以文件名为准，否则同目录里别的文档会被它的编号顶掉。
     match = _DOC_ID.match(path.name)
-    doc_id = str(meta.get("doc_id") or (match.group(1) if match else "")).strip()
-    if not doc_id:
+    if not match:
         return None
+    doc_id = match.group(1)
+    declared_id = str(meta.get("doc_id") or "").strip()
+    if declared_id and declared_id != doc_id:
+        warnings.append(
+            "%s：文件头写的是 doc_id: %s，按契约以文件名的 %s 为准"
+            % (path.name, declared_id, doc_id)
+        )
 
     declared = meta.get("stores")
     stores = declared or _sorted_unique(_STORE_CODE.findall(text))
